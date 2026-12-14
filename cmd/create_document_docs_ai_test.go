@@ -39,6 +39,24 @@ func TestBuildDocsAICreateBody(t *testing.T) {
 		t.Fatalf("body = %#v", body)
 	}
 
+	// 旧版 MCP 标签（<lark-table> + <text>）在 doc create 默认 markdown 模式下自动转换
+	mcpMD := "<lark-table header-row=\"true\" column-widths=\"120,300\"><lark-tr><lark-td>列1</lark-td><lark-td>列2</lark-td></lark-tr><lark-tr><lark-td>值</lark-td><lark-td><text color=\"red\" bold=\"true\">上涨 10%</text></lark-td></lark-tr></lark-table>"
+	c2 := newDocCreateTestCmd(t, "--title", "MCP 迁移测试", "--content", mcpMD, "--parent-position", "my_library")
+	body2, _, err := buildDocsAICreateBody(c2)
+	if err != nil {
+		t.Fatalf("MCP 方言构造请求体失败: %v", err)
+	}
+	content2, _ := body2["content"].(string)
+	for _, want := range []string{
+		`<colgroup><col width="120"/><col width="300"/></colgroup>`,
+		`<thead><tr><th><p>列1</p></th><th><p>列2</p></th></tr></thead>`,
+		`<span text-color="red"><b>上涨 10%</b></span>`,
+	} {
+		if !strings.Contains(content2, want) {
+			t.Fatalf("doc create 转换结果缺少 %q:\n%s", want, content2)
+		}
+	}
+
 	bad := []struct {
 		args []string
 		want string

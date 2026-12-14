@@ -77,7 +77,7 @@ func buildDocsAICreateBody(cmd *cobra.Command) (map[string]any, []*localDocResou
 			return nil, nil, err
 		}
 		if s := conv.summary(); s != "" {
-			fmt.Fprintf(cmd.ErrOrStderr(), "提示: 已将 doc export 本地方言转换为 docs_ai 写法（%s）\n", s)
+			fmt.Fprintf(cmd.ErrOrStderr(), "提示: 已将本地方言 / 扩展标签转换为 docs_ai 写法（%s）\n", s)
 		}
 		content = converted
 	}

@@ -208,7 +208,7 @@ feishu-cli doc content-update <doc> --mode append --doc-format xml --content '<p
 ### 本地导出方言与结果判定
 
 - **本地导出方言自动转换**：`doc export` 产出的 `> [!NOTE]` 等高亮块、`<callout type>`、`<image token>`、`<file token>`、
-  `<mention-user>`、`<mention-doc>`、多行 `<grid cols>`、`<span style>` 颜色，发送前自动转换为 docs_ai 写法（stderr 提示转换统计）。
+  `<mention-user>`、`<mention-doc>`、多行 `<grid cols>`、`<span style>` 颜色，以及旧版飞书 MCP 的 `<lark-table>` / `<text>` 标签，发送前自动转换为 docs_ai 写法（stderr 提示转换统计）。
   无法无损写回的占位会**在任何网络请求前以退出码 2 拒绝并列出行号**：`<whiteboard token=… type="blank"/>`（画板）、
   `<bitable>`、`<sheet token>`、未下载的视频、展开的内嵌电子表格、`<!-- 不支持的块类型 -->`、未展开的同步块。
   处理方式：只改写不含这些结构的章节（`--block-id` 精确定位），或删除对应行明确放弃该内容；
