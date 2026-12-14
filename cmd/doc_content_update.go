@@ -49,7 +49,7 @@ block id 用 'feishu-cli doc read <doc> --with-ids' 获取。
 
 内容格式: 默认 --doc-format markdown；--doc-format xml 时按 docs_ai XML 写入。
 Markdown 中由 'doc export' 产生的本地方言（> [!NOTE] 高亮块、<image token/>、<mention-user/>、
-<mention-doc/>、<file token/>、<grid cols>、<span style> 颜色）会自动转换为 docs_ai 写法；
+<mention-doc/>、<file token/>、<grid cols>、<span style> 颜色）及旧版 MCP 标签（<lark-table>、<text>）会自动转换为 docs_ai 写法；
 无法无损写回的占位（<whiteboard token=... type="blank"/>、<bitable/>、<sheet token/>、未下载视频等）
 会 fail-closed 拒绝执行，避免把画板/表格写成空白。
 
@@ -290,7 +290,7 @@ func runDocContentUpdate(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		if s := conv.summary(); s != "" {
-			fmt.Fprintf(p.errOut(), "提示: 已将 doc export 本地方言转换为 docs_ai 写法（%s）\n", s)
+			fmt.Fprintf(p.errOut(), "提示: 已将本地方言 / 扩展标签转换为 docs_ai 写法（%s）\n", s)
 		}
 		p.content = converted
 	}

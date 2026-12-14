@@ -10,16 +10,18 @@ import (
 	"github.com/riba2534/feishu-cli/internal/clierr"
 )
 
-// 本文件把本项目 `doc export`（本地 Block→Markdown 转换器）产出的"本地方言"
-// 转换为 docs_ai（PUT /open-apis/docs_ai/v1/documents/{id}）能正确理解的写法，
-// 供 `doc content-update` 在发送前调用。
+// 本文件把本项目 `doc export`（本地 Block→Markdown 转换器）产出的"本地方言"，
+// 以及旧版飞书 MCP Markdown 扩展标签（`<lark-table>`/`<lark-tr>`/`<lark-td>`、`<text ...>`）
+// 转换为 docs_ai（POST/PUT /open-apis/docs_ai/v1/documents）能正确理解的写法，
+// 供 `doc create`（Markdown）与 `doc content-update` 在发送前调用。
 //
 // 背景（实测，测试文档 overwrite 写回本地导出 Markdown）：
 //   - `> [!NOTE]` 被 docs_ai 当普通引用，高亮块退化为 blockquote 且正文多出字面 "[!NOTE]"；
 //   - `<image token=.../>` 不是 docs_ai 标签，图片被整块丢弃（degrade_code=5004）；
 //   - `<whiteboard token=X type="blank"/>` 触发画板克隆，跨文档/部分画板克隆失败（degrade_code=2105）画板直接消失，
 //     去掉 token 则按 type=blank 新建空白画板——两种结果都会丢失原画板内容；
-//   - `<span style="color: #hex">` 颜色被静默丢弃；`<mention-user>`/`<mention-doc>` 不被识别。
+//   - `<span style="color: #hex">` 颜色被静默丢弃；`<mention-user>`/`<mention-doc>` 不被识别；
+//   - 旧 MCP `<lark-table>` 与 `<text color/bold/underline/...>` 不被 docs_ai 识别，需转为 `<table>`（含 `<colgroup>`）与 `<span>`/`<b>`/`<u>` 等标签。
 //
 // 能等价转换的结构就地改写；无法无损还原的结构（画板占位、多维表格、未下载的视频占位、
 // 展开过的电子表格、导出时就未能表达的块）fail-closed 拒绝执行，绝不静默破坏原文档。
@@ -90,6 +92,21 @@ var bgColorByHex = map[string]string{
 	"#eff6ff": "light-blue", "#faf5ff": "light-purple", "#f9fafb": "light-gray",
 	"#fecaca": "red", "#fed7aa": "orange", "#fef08a": "yellow", "#bbf7d0": "green",
 	"#bfdbfe": "blue", "#e9d5ff": "purple", "#e5e7eb": "medium-gray",
+}
+
+// docsAITextColors / docsAIBgColors 是 docs_ai 接受的颜色名（含 grey → gray 规范化）。
+var docsAITextColors = map[string]string{
+	"red": "red", "orange": "orange", "yellow": "yellow", "green": "green",
+	"blue": "blue", "purple": "purple", "gray": "gray", "grey": "gray",
+}
+
+var docsAIBgColors = map[string]string{
+	"red": "red", "orange": "orange", "yellow": "yellow", "green": "green",
+	"blue": "blue", "purple": "purple", "gray": "gray", "grey": "gray",
+	"light-red": "light-red", "light-orange": "light-orange", "light-yellow": "light-yellow",
+	"light-green": "light-green", "light-blue": "light-blue", "light-purple": "light-purple",
+	"light-gray": "light-gray", "light-grey": "light-gray",
+	"medium-gray": "medium-gray", "medium-grey": "medium-gray",
 }
 
 var (
@@ -228,6 +245,45 @@ func convertDialectLines(lines []string, lineBase int, conv *dialectConversion, 
 			}
 		}
 
+		// 旧版 MCP 表格：<lark-table ...>...</lark-table>（支持跨多行与单行，跳过行内代码中的字面量）
+		if start, end, attrText, ok := findLarkTableOpenOutsideInlineCode(line); ok {
+			if endLineIdx, closeStart, closeEnd, found := findLarkTableClose(lines, i, end); found {
+				var innerRaw string
+				if endLineIdx == i {
+					innerRaw = line[end:closeStart]
+				} else {
+					var sb strings.Builder
+					sb.WriteString(line[end:])
+					for k := i + 1; k < endLineIdx; k++ {
+						sb.WriteByte('\n')
+						sb.WriteString(lines[k])
+					}
+					sb.WriteByte('\n')
+					sb.WriteString(lines[endLineIdx][:closeStart])
+					innerRaw = sb.String()
+				}
+				if tableHTML, converted := convertLarkTable(attrText, innerRaw, lineNo, conv, issues); converted {
+					prefix := line[:start]
+					suffix := lines[endLineIdx][closeEnd:]
+					if strings.TrimSpace(prefix) != "" {
+						out = append(out, convertDialectLineInline(prefix, lineNo, conv, issues))
+					}
+					if len(out) > 0 && strings.TrimSpace(out[len(out)-1]) != "" {
+						out = append(out, "")
+					}
+					out = append(out, strings.Split(tableHTML, "\n")...)
+					if strings.TrimSpace(suffix) != "" {
+						out = append(out, "")
+						out = append(out, convertDialectLines([]string{strings.TrimLeft(suffix, " \t")}, lineBase+endLineIdx, conv, issues)...)
+					} else if endLineIdx+1 < len(lines) && strings.TrimSpace(lines[endLineIdx+1]) != "" {
+						out = append(out, "")
+					}
+					i = endLineIdx
+					continue
+				}
+			}
+		}
+
 		// 整行级 fail-closed 标记
 		if expandedSheetRe.MatchString(trimmed) {
 			*issues = append(*issues, dialectIssue{line: lineNo, text: trimmed,
@@ -247,9 +303,7 @@ func convertDialectLines(lines []string, lineBase int, conv *dialectConversion, 
 			continue
 		}
 
-		out = append(out, mapOutsideInlineCode(line, func(seg string) string {
-			return convertDialectInline(seg, lineNo, conv, issues)
-		}))
+		out = append(out, convertDialectLineInline(line, lineNo, conv, issues))
 	}
 	return out
 }
@@ -286,6 +340,30 @@ func dialectFence(line string) (byte, int, bool) {
 	return ch, n, true
 }
 
+// inlineCodeSpanEnd 从 s[pos]（必须是反引号）起查找同长度的闭合反引号串。
+// 找到返回闭合串之后的下标与 true；未闭合返回起点反引号串之后的下标与 false。
+func inlineCodeSpanEnd(s string, pos int) (int, bool) {
+	run := 0
+	for pos+run < len(s) && s[pos+run] == '`' {
+		run++
+	}
+	for k := pos + run; k < len(s); {
+		if s[k] != '`' {
+			k++
+			continue
+		}
+		r := 0
+		for k+r < len(s) && s[k+r] == '`' {
+			r++
+		}
+		if r == run {
+			return k + r, true
+		}
+		k += r
+	}
+	return pos + run, false
+}
+
 // mapOutsideInlineCode 只对行内代码（反引号串）以外的片段应用 fn。
 func mapOutsideInlineCode(line string, fn func(string) string) string {
 	if !strings.Contains(line, "`") {
@@ -299,38 +377,26 @@ func mapOutsideInlineCode(line string, fn func(string) string) string {
 			i++
 			continue
 		}
-		run := 0
-		for i+run < len(line) && line[i+run] == '`' {
-			run++
-		}
-		// 找同长度的闭合反引号串
-		closeAt := -1
-		for k := i + run; k < len(line); {
-			if line[k] != '`' {
-				k++
-				continue
-			}
-			r := 0
-			for k+r < len(line) && line[k+r] == '`' {
-				r++
-			}
-			if r == run {
-				closeAt = k
-				break
-			}
-			k += r
-		}
-		if closeAt < 0 {
-			i += run // 无闭合：按字面文本处理
+		end, closed := inlineCodeSpanEnd(line, i)
+		if !closed {
+			i = end // 无闭合：按字面文本处理
 			continue
 		}
 		b.WriteString(fn(line[start:i]))
-		b.WriteString(line[i : closeAt+run])
-		i = closeAt + run
+		b.WriteString(line[i:end])
+		i = end
 		start = i
 	}
 	b.WriteString(fn(line[start:]))
 	return b.String()
+}
+
+// convertDialectLineInline 对整行执行行内方言转换（均跳过行内代码）。
+func convertDialectLineInline(line string, lineNo int, conv *dialectConversion, issues *[]dialectIssue) string {
+	line = mapOutsideInlineCode(line, func(seg string) string {
+		return convertDialectInline(seg, lineNo, conv, issues)
+	})
+	return convertLarkTextTags(line, conv)
 }
 
 // convertDialectInline 转换行内（非代码）片段中的本地 HTML 扩展标签。
@@ -546,4 +612,636 @@ func parseDialectAttrs(s string) map[string]string {
 
 func escapeDialectAttr(s string) string {
 	return strings.NewReplacer(`&`, "&amp;", `"`, "&quot;", `<`, "&lt;", `>`, "&gt;").Replace(s)
+}
+
+func normalizeDocsAITextColor(v string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(v))
+	if c, ok := docsAITextColors[s]; ok {
+		return c, true
+	}
+	if c, ok := textColorByHex[s]; ok {
+		return c, true
+	}
+	return "", false
+}
+
+func normalizeDocsAIBgColor(v string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(v))
+	if c, ok := docsAIBgColors[s]; ok {
+		return c, true
+	}
+	if c, ok := bgColorByHex[s]; ok {
+		return c, true
+	}
+	return "", false
+}
+
+func parseDialectBoolAttr(v string) (val bool, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1":
+		return true, true
+	case "false", "0":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func isBackslashEscaped(s string, idx int) bool {
+	bs := 0
+	for k := idx - 1; k >= 0 && s[k] == '\\'; k-- {
+		bs++
+	}
+	return bs%2 == 1
+}
+
+// findTagClose 从 '<' 位置向后查找匹配的 '>'，跳过单双引号内的字符。
+func findTagClose(s string, openPos int) int {
+	var quote byte
+	for i := openPos + 1; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '>' {
+			return i
+		}
+	}
+	return -1
+}
+
+// matchOpenTag 在 s[pos:] 处匹配指定标签名的开标签（大小写不敏感，非自闭合）。
+// 返回 '>' 之后的下标与属性文本。
+func matchOpenTag(s string, pos int, tagName string) (end int, attrText string, ok bool) {
+	if pos >= len(s) || s[pos] != '<' || isBackslashEscaped(s, pos) {
+		return 0, "", false
+	}
+	n := len(tagName)
+	if pos+1+n >= len(s) || !strings.EqualFold(s[pos+1:pos+1+n], tagName) {
+		return 0, "", false
+	}
+	next := s[pos+1+n]
+	if next != '>' && next != ' ' && next != '\t' && next != '\r' && next != '\n' {
+		return 0, "", false
+	}
+	gt := findTagClose(s, pos)
+	if gt < 0 {
+		return 0, "", false
+	}
+	rawAttr := s[pos+1+n : gt]
+	if strings.HasSuffix(strings.TrimSpace(rawAttr), "/") {
+		return 0, "", false // 自闭合标签
+	}
+	return gt + 1, rawAttr, true
+}
+
+// matchCloseTag 在 s[pos:] 处匹配 </tagName>（大小写不敏感，允许闭合符前空白）。
+func matchCloseTag(s string, pos int, tagName string) (end int, ok bool) {
+	if pos+2 >= len(s) || s[pos] != '<' || s[pos+1] != '/' || isBackslashEscaped(s, pos) {
+		return 0, false
+	}
+	n := len(tagName)
+	if pos+2+n >= len(s) || !strings.EqualFold(s[pos+2:pos+2+n], tagName) {
+		return 0, false
+	}
+	k := pos + 2 + n
+	for k < len(s) && (s[k] == ' ' || s[k] == '\t' || s[k] == '\r' || s[k] == '\n') {
+		k++
+	}
+	if k < len(s) && s[k] == '>' {
+		return k + 1, true
+	}
+	return 0, false
+}
+
+// parseStrictDialectAttrs 解析标签属性，若存在未匹配的裸属性或非法片段返回 ok=false。
+func parseStrictDialectAttrs(attrText string) (map[string]string, bool) {
+	if strings.TrimSpace(attrText) == "" {
+		return map[string]string{}, true
+	}
+	stripped := htmlAttrRe.ReplaceAllString(attrText, "")
+	if strings.TrimSpace(stripped) != "" {
+		return nil, false
+	}
+	return parseDialectAttrs(attrText), true
+}
+
+type larkTextFrame struct {
+	rawOpen  string
+	attrText string
+	buf      strings.Builder
+}
+
+// convertLarkTextTags 将旧版 MCP `<text ...>...</text>` 行内富文本转换为 docs_ai 标签。
+// 采用栈式单遍扫描，支持嵌套及内部含行内代码；跳过行内代码中的字面量，
+// 遇到未知属性（如 SVG `<text x="10" y="20">`）或无法映射的颜色时原样保留。
+func convertLarkTextTags(seg string, conv *dialectConversion) string {
+	if !strings.Contains(strings.ToLower(seg), "<text") {
+		return seg
+	}
+	var root strings.Builder
+	var stack []*larkTextFrame
+	write := func(s string) {
+		if len(stack) == 0 {
+			root.WriteString(s)
+		} else {
+			stack[len(stack)-1].buf.WriteString(s)
+		}
+	}
+
+	for i := 0; i < len(seg); {
+		if seg[i] == '`' {
+			end, _ := inlineCodeSpanEnd(seg, i)
+			write(seg[i:end])
+			i = end
+			continue
+		}
+		if seg[i] == '<' {
+			if end, attrText, ok := matchOpenTag(seg, i, "text"); ok {
+				stack = append(stack, &larkTextFrame{
+					rawOpen:  seg[i:end],
+					attrText: attrText,
+				})
+				i = end
+				continue
+			}
+			if end, ok := matchCloseTag(seg, i, "text"); ok && len(stack) > 0 {
+				top := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				inner := top.buf.String()
+				if rep, ok := renderLarkText(top.attrText, inner); ok {
+					write(rep)
+					conv.add("text")
+				} else {
+					write(top.rawOpen)
+					write(inner)
+					write(seg[i:end])
+				}
+				i = end
+				continue
+			}
+		}
+		write(seg[i : i+1])
+		i++
+	}
+
+	// 未闭合的 <text> 原样吐回
+	for _, fr := range stack {
+		root.WriteString(fr.rawOpen)
+		root.WriteString(fr.buf.String())
+	}
+	return root.String()
+}
+
+// renderLarkText 将 `<text ...>` 属性与正文转换为 docs_ai 行内标签组合。
+func renderLarkText(attrText, inner string) (string, bool) {
+	attrs, ok := parseStrictDialectAttrs(attrText)
+	if !ok || len(attrs) == 0 {
+		return "", false
+	}
+	var (
+		bold, italic, underline, strike, code bool
+		textColor, bgColor                    string
+	)
+	for k, v := range attrs {
+		switch k {
+		case "bold":
+			b, valid := parseDialectBoolAttr(v)
+			if !valid {
+				return "", false
+			}
+			bold = b
+		case "italic":
+			b, valid := parseDialectBoolAttr(v)
+			if !valid {
+				return "", false
+			}
+			italic = b
+		case "underline":
+			b, valid := parseDialectBoolAttr(v)
+			if !valid {
+				return "", false
+			}
+			underline = b
+		case "strikethrough", "line-through":
+			b, valid := parseDialectBoolAttr(v)
+			if !valid {
+				return "", false
+			}
+			strike = b
+		case "code":
+			b, valid := parseDialectBoolAttr(v)
+			if !valid {
+				return "", false
+			}
+			code = b
+		case "color", "text-color":
+			c, valid := normalizeDocsAITextColor(v)
+			if !valid {
+				return "", false
+			}
+			textColor = c
+		case "background-color", "bg-color":
+			c, valid := normalizeDocsAIBgColor(v)
+			if !valid {
+				return "", false
+			}
+			bgColor = c
+		default:
+			// 遇到未知属性（例如 SVG 的 x/y/font-size）时原样保留，绝不误改
+			return "", false
+		}
+	}
+	if !bold && !italic && !underline && !strike && !code && textColor == "" && bgColor == "" {
+		return "", false
+	}
+
+	out := inner
+	if code {
+		out = "<code>" + out + "</code>"
+	}
+	if underline {
+		out = "<u>" + out + "</u>"
+	}
+	if strike {
+		out = "<del>" + out + "</del>"
+	}
+	if italic {
+		out = "<em>" + out + "</em>"
+	}
+	if bold {
+		out = "<b>" + out + "</b>"
+	}
+	if textColor != "" || bgColor != "" {
+		span := "<span"
+		if textColor != "" {
+			span += fmt.Sprintf(` text-color="%s"`, textColor)
+		}
+		if bgColor != "" {
+			span += fmt.Sprintf(` background-color="%s"`, bgColor)
+		}
+		out = span + ">" + out + "</span>"
+	}
+	return out, true
+}
+
+// findLarkTableOpenOutsideInlineCode 在行内代码之外查找首个 `<lark-table...>` 开标签。
+func findLarkTableOpenOutsideInlineCode(line string) (start, end int, attrText string, ok bool) {
+	if !strings.Contains(strings.ToLower(line), "<lark-table") {
+		return 0, 0, "", false
+	}
+	scanSeg := func(segStart, segEnd int) (int, int, string, bool) {
+		seg := line[segStart:segEnd]
+		for p := 0; p < len(seg); p++ {
+			if seg[p] == '<' {
+				if e, attr, matched := matchOpenTag(seg, p, "lark-table"); matched {
+					return segStart + p, segStart + e, attr, true
+				}
+			}
+		}
+		return 0, 0, "", false
+	}
+
+	if !strings.Contains(line, "`") {
+		return scanSeg(0, len(line))
+	}
+	segStart := 0
+	for i := 0; i < len(line); {
+		if line[i] != '`' {
+			i++
+			continue
+		}
+		end, closed := inlineCodeSpanEnd(line, i)
+		if !closed {
+			i = end
+			continue
+		}
+		if s, e, attr, matched := scanSeg(segStart, i); matched {
+			return s, e, attr, true
+		}
+		i = end
+		segStart = i
+	}
+	return scanSeg(segStart, len(line))
+}
+
+// findLarkTableClose 从指定行和列起向后查找匹配的 `</lark-table>`，跳过围栏代码块与行内代码。
+func findLarkTableClose(lines []string, startLine, startCol int) (lineIdx, closeStart, closeEnd int, found bool) {
+	var fenceChar byte
+	fenceLen := 0
+	depth := 1
+	for li := startLine; li < len(lines); li++ {
+		line := lines[li]
+		col := 0
+		if li == startLine {
+			col = startCol
+		} else {
+			if ch, n, ok := dialectFence(line); ok {
+				if fenceChar == 0 {
+					fenceChar, fenceLen = ch, n
+					continue
+				}
+				if ch == fenceChar && n >= fenceLen && strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), string(ch))) == "" {
+					fenceChar, fenceLen = 0, 0
+				}
+				continue
+			}
+			if fenceChar != 0 {
+				continue
+			}
+		}
+
+		// 在该行 [col:] 中跳过行内代码扫描 <lark-table> / </lark-table>
+		for p := col; p < len(line); {
+			if line[p] == '`' {
+				p, _ = inlineCodeSpanEnd(line, p)
+				continue
+			}
+			if line[p] == '<' {
+				if e, _, matched := matchOpenTag(line, p, "lark-table"); matched {
+					depth++
+					p = e
+					continue
+				}
+				if e, matched := matchCloseTag(line, p, "lark-table"); matched {
+					depth--
+					if depth == 0 {
+						return li, p, e, true
+					}
+					p = e
+					continue
+				}
+			}
+			p++
+		}
+	}
+	return 0, 0, 0, false
+}
+
+type larkTagBlock struct {
+	tagName    string
+	attrText   string
+	inner      string
+	innerStart int // inner 在输入串中的起始字节偏移（用于精确计算行号）
+}
+
+// extractLarkTagBlocks 按文档顺序提取同级命名标签块（如 lark-tr 或 lark-td/lark-th）。
+func extractLarkTagBlocks(s string, names ...string) []larkTagBlock {
+	var blocks []larkTagBlock
+	for i := 0; i < len(s); {
+		if s[i] != '<' {
+			i++
+			continue
+		}
+		matchedName := ""
+		openEnd := 0
+		attrText := ""
+		for _, name := range names {
+			if e, attr, ok := matchOpenTag(s, i, name); ok {
+				matchedName = name
+				openEnd = e
+				attrText = attr
+				break
+			}
+		}
+		if matchedName == "" {
+			i++
+			continue
+		}
+		// 查找匹配的闭合标签（跳过行内代码与同名嵌套）
+		depth := 1
+		foundClose := -1
+		closeEnd := -1
+		for p := openEnd; p < len(s); {
+			if s[p] == '`' {
+				p, _ = inlineCodeSpanEnd(s, p)
+				continue
+			}
+			if s[p] == '<' {
+				if e, _, ok := matchOpenTag(s, p, matchedName); ok {
+					depth++
+					p = e
+					continue
+				}
+				if e, ok := matchCloseTag(s, p, matchedName); ok {
+					depth--
+					if depth == 0 {
+						foundClose = p
+						closeEnd = e
+						break
+					}
+					p = e
+					continue
+				}
+			}
+			p++
+		}
+		if foundClose < 0 {
+			return nil // 存在未闭合子标签：整体放弃改写，避免静默截断
+		}
+		blocks = append(blocks, larkTagBlock{
+			tagName:    matchedName,
+			attrText:   attrText,
+			inner:      s[openEnd:foundClose],
+			innerStart: openEnd,
+		})
+		i = closeEnd
+	}
+	return blocks
+}
+
+// convertLarkTable 将 `<lark-table>` 转为 docs_ai HTML `<table>`（含 `<colgroup>` 与 `<thead>`/`<tbody>`）。
+// 表格内部不输出空行，确保 Markdown 模式下整个 `<table>` 不会被空行截断。
+func convertLarkTable(tableAttrText, innerRaw string, baseLine int, conv *dialectConversion, issues *[]dialectIssue) (string, bool) {
+	rows := extractLarkTagBlocks(innerRaw, "lark-tr")
+	if len(rows) == 0 {
+		return "", false
+	}
+	// 先校验所有行的单元格结构完整，再执行内部转换，避免结构失败时对 conv/issues 产生半边副作用
+	rowCells := make([][]larkTagBlock, len(rows))
+	for rIdx, row := range rows {
+		cells := extractLarkTagBlocks(row.inner, "lark-td", "lark-th")
+		if len(cells) == 0 {
+			return "", false
+		}
+		rowCells[rIdx] = cells
+	}
+
+	tableAttrs := parseDialectAttrs(tableAttrText)
+	headerRow, _ := parseDialectBoolAttr(tableAttrs["header-row"])
+	colWidths := parseLarkTableColumnWidths(tableAttrs["column-widths"])
+
+	renderedRows := make([]string, 0, len(rows))
+	for rIdx, row := range rows {
+		var rb strings.Builder
+		rb.WriteString("<tr>")
+		for _, cell := range rowCells[rIdx] {
+			tag := "td"
+			if (headerRow && rIdx == 0) || cell.tagName == "lark-th" {
+				tag = "th"
+			}
+			cellAttrs := formatLarkTableCellAttrs(parseDialectAttrs(cell.attrText))
+			cellLineNo := baseLine + strings.Count(innerRaw[:row.innerStart+cell.innerStart], "\n")
+			cellLines := convertDialectLines(strings.Split(cell.inner, "\n"), cellLineNo, conv, issues)
+			rb.WriteString("<" + tag + cellAttrs + ">")
+			rb.WriteString(formatLarkTableCellHTML(cellLines))
+			rb.WriteString("</" + tag + ">")
+		}
+		rb.WriteString("</tr>")
+		renderedRows = append(renderedRows, rb.String())
+	}
+
+	var b strings.Builder
+	b.WriteString("<table>")
+	if len(colWidths) > 0 {
+		b.WriteString("\n<colgroup>")
+		for _, w := range colWidths {
+			fmt.Fprintf(&b, `<col width="%d"/>`, w)
+		}
+		b.WriteString("</colgroup>")
+	}
+	if headerRow {
+		b.WriteString("\n<thead>")
+		b.WriteString(renderedRows[0])
+		b.WriteString("</thead>")
+		if len(renderedRows) > 1 {
+			b.WriteString("\n<tbody>")
+			for _, r := range renderedRows[1:] {
+				b.WriteByte('\n')
+				b.WriteString(r)
+			}
+			b.WriteString("\n</tbody>")
+		}
+	} else {
+		b.WriteString("\n<tbody>")
+		for _, r := range renderedRows {
+			b.WriteByte('\n')
+			b.WriteString(r)
+		}
+		b.WriteString("\n</tbody>")
+	}
+	b.WriteString("\n</table>")
+	conv.add("lark-table")
+	return b.String(), true
+}
+
+func parseLarkTableColumnWidths(raw string) []int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	widths := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n, err := strconv.Atoi(strings.TrimSpace(p))
+		if err != nil || n <= 0 {
+			return nil
+		}
+		widths = append(widths, n)
+	}
+	return widths
+}
+
+func formatLarkTableCellAttrs(attrs map[string]string) string {
+	var b strings.Builder
+	for _, k := range []string{"colspan", "rowspan"} {
+		if n, err := strconv.Atoi(strings.TrimSpace(attrs[k])); err == nil && n > 1 {
+			fmt.Fprintf(&b, ` %s="%d"`, k, n)
+		}
+	}
+	bgRaw := attrs["background-color"]
+	if bgRaw == "" {
+		bgRaw = attrs["bg-color"]
+	}
+	if bgRaw != "" {
+		if c, ok := normalizeDocsAIBgColor(bgRaw); ok {
+			fmt.Fprintf(&b, ` background-color="%s"`, c)
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(attrs["vertical-align"])) {
+	case "top", "middle", "bottom":
+		fmt.Fprintf(&b, ` vertical-align="%s"`, strings.ToLower(strings.TrimSpace(attrs["vertical-align"])))
+	}
+	return b.String()
+}
+
+// formatLarkTableCellHTML 把单元格内各行压缩为无空行的 DocxXML 块，空行分段，段内单换行转 `<br/>`。
+func formatLarkTableCellHTML(lines []string) string {
+	var blocks []string
+	var curPara []string
+	flushPara := func() {
+		if len(curPara) == 0 {
+			return
+		}
+		blocks = append(blocks, "<p>"+strings.Join(curPara, "<br/>")+"</p>")
+		curPara = nil
+	}
+
+	// 容器标签（如内部 callout/grid/table）保持整体，不拆段也不套 <p>
+	var containerTag string
+	var containerBuf []string
+	containerDepth := 0
+
+	for _, raw := range lines {
+		t := strings.TrimSpace(raw)
+		if containerTag != "" {
+			if t != "" {
+				containerBuf = append(containerBuf, t)
+			}
+			lower := strings.ToLower(t)
+			if strings.HasPrefix(lower, "<"+containerTag) && !strings.HasSuffix(lower, "/>") && !strings.Contains(lower, "</"+containerTag+">") {
+				containerDepth++
+			}
+			if strings.Contains(lower, "</"+containerTag+">") {
+				containerDepth--
+				if containerDepth <= 0 {
+					blocks = append(blocks, strings.Join(containerBuf, ""))
+					containerTag = ""
+					containerBuf = nil
+					containerDepth = 0
+				}
+			}
+			continue
+		}
+
+		if t == "" {
+			flushPara()
+			continue
+		}
+		lower := strings.ToLower(t)
+		matchedContainer := ""
+		for _, ct := range []string{"p", "ul", "ol", "callout", "grid", "table"} {
+			if strings.HasPrefix(lower, "<"+ct) && (len(lower) == len(ct)+1 || lower[len(ct)+1] == '>' || lower[len(ct)+1] == ' ') {
+				matchedContainer = ct
+				break
+			}
+		}
+		if matchedContainer != "" {
+			flushPara()
+			if strings.Contains(lower, "</"+matchedContainer+">") || strings.HasSuffix(lower, "/>") {
+				blocks = append(blocks, t)
+			} else {
+				containerTag = matchedContainer
+				containerBuf = []string{t}
+				containerDepth = 1
+			}
+			continue
+		}
+		curPara = append(curPara, t)
+	}
+	flushPara()
+	if len(containerBuf) > 0 {
+		blocks = append(blocks, strings.Join(containerBuf, ""))
+	}
+	if len(blocks) == 0 {
+		return "<p></p>"
+	}
+	return strings.Join(blocks, "")
 }

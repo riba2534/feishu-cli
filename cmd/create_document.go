@@ -28,7 +28,7 @@ var createDocumentCmd = &cobra.Command{
   --parent-position            父位置（如 my_library），与 --parent-token/--folder 互斥
   内容较大时服务端转为异步任务，CLI 自动轮询直至完成（最长 10 分钟，只重试查询、不重复创建）；
   超时或 expired 时提示分批：先创建部分内容，再用 doc content-update --mode append 追加。
-  Markdown 中 doc export 产生的本地方言会先转换为 docs_ai 写法（规则同 doc content-update）。
+  Markdown 中 doc export 产生的本地方言与旧版 MCP 标签（<lark-table>/<text>）会先转换为 docs_ai 写法（规则同 doc content-update）。
   未传 --content 时仍走原有的本地空文档创建；带 Mermaid 代码块等需本地转换的完整 Markdown 建议用 doc import。
 
   本地资源（建文档成功后自动上传并绑定，失败项清理占位块并非零退出）:

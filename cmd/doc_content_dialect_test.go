@@ -177,3 +177,194 @@ func TestContentUpdateCommandConvertsDialectBeforeSend(t *testing.T) {
 		t.Fatalf("画板占位应在网络请求前 fail-closed（exit 2），得到: %v", err)
 	}
 }
+
+func TestConvertLocalDialectLarkText(t *testing.T) {
+	in := strings.Join([]string{
+		`<text bold="true">标题</text> <text underline="true">2.40</text> <text italic="true" strikethrough="true">斜删</text>`,
+		`<text color="red">上涨 11.5%</text> <text color="green" bold="true">下降 30.6%</text>`,
+		`<text text-color="grey" bg-color="light-yellow" code="true">code</text>`,
+		`<text color="#ef4444" background-color="#fefce8">十六进制映射</text>`,
+		`<text bold="true">外层<text color="red">内层</text></text>`,
+		`<text bold="true"><mention-user id="ou_xxx"/></text>`,
+		"<text color=\"red\">接口 `foo_bar` 报错</text>",
+	}, "\n")
+	got, conv, err := convertLocalDialectForDocsAI(in)
+	if err != nil {
+		t.Fatalf("转换失败: %v", err)
+	}
+	for _, want := range []string{
+		`<b>标题</b> <u>2.40</u> <em><del>斜删</del></em>`,
+		`<span text-color="red">上涨 11.5%</span> <span text-color="green"><b>下降 30.6%</b></span>`,
+		`<span text-color="gray" background-color="light-yellow"><code>code</code></span>`,
+		`<span text-color="red" background-color="light-yellow">十六进制映射</span>`,
+		`<b>外层<span text-color="red">内层</span></b>`,
+		`<b><cite type="user" user-id="ou_xxx"/></b>`,
+		"<span text-color=\"red\">接口 `foo_bar` 报错</span>",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("缺少 %q，实际:\n%s", want, got)
+		}
+	}
+	if !strings.Contains(conv.summary(), "text×11") {
+		t.Fatalf("text 统计异常: %q", conv.summary())
+	}
+}
+
+func TestConvertLocalDialectLarkTextUntouchedCases(t *testing.T) {
+	cases := []string{
+		`<text x="10" y="20">SVG标签</text>`,
+		`<text color="#123456">未知颜色</text>`,
+		`<text bold="true" unknown="1">含未知属性</text>`,
+		`<text bold="true" bareattr>含裸属性</text>`,
+		`<text bold="false">无生效样式</text>`,
+		`<text>无属性</text>`,
+		`<text bold="true">未闭合`,
+		`\<text bold="true">反斜杠转义</text>`,
+		"行内 `<text bold=\"true\">代码</text>` 保持原样",
+		"```html\n<text color=\"red\">代码块</text>\n```",
+	}
+	for _, in := range cases {
+		got, conv, err := convertLocalDialectForDocsAI(in)
+		if err != nil {
+			t.Fatalf("%q 不应报错: %v", in, err)
+		}
+		if got != in || conv.summary() != "" {
+			t.Errorf("期望原样保留 %q，实际得到 %q（统计 %q）", in, got, conv.summary())
+		}
+	}
+}
+
+func TestConvertLocalDialectLarkTableHeaderAndWidths(t *testing.T) {
+	in := strings.Join([]string{
+		`# 一、概览`,
+		`<lark-table rows="3" cols="3" header-row="true" column-widths="146, 146, 200">`,
+		``,
+		`  <lark-tr>`,
+		`    <lark-td>分端</lark-td>`,
+		`    <lark-td>周期</lark-td>`,
+		`    <lark-td>环比</lark-td>`,
+		`  </lark-tr>`,
+		`  <lark-tr>`,
+		`    <lark-td>APP</lark-td>`,
+		`    <lark-td>7日</lark-td>`,
+		`    <lark-td>↑ 5.09%</lark-td>`,
+		`  </lark-tr>`,
+		`</lark-table>`,
+		`注：统计口径说明。`,
+	}, "\n")
+	got, conv, err := convertLocalDialectForDocsAI(in)
+	if err != nil {
+		t.Fatalf("转换失败: %v", err)
+	}
+	wantTable := strings.Join([]string{
+		`<table>`,
+		`<colgroup><col width="146"/><col width="146"/><col width="200"/></colgroup>`,
+		`<thead><tr><th><p>分端</p></th><th><p>周期</p></th><th><p>环比</p></th></tr></thead>`,
+		`<tbody>`,
+		`<tr><td><p>APP</p></td><td><p>7日</p></td><td><p>↑ 5.09%</p></td></tr>`,
+		`</tbody>`,
+		`</table>`,
+	}, "\n")
+	if !strings.Contains(got, wantTable) {
+		t.Fatalf("表格转换结果不符，实际:\n%s\n期望包含:\n%s", got, wantTable)
+	}
+	if !strings.Contains(got, "</table>\n\n注：统计口径说明。") {
+		t.Fatalf("表格后应空行分隔后续正文: %q", got)
+	}
+	if conv.summary() != "lark-table×1" {
+		t.Fatalf("统计 = %q", conv.summary())
+	}
+}
+
+func TestConvertLocalDialectLarkTableMultilineCellAndAttrs(t *testing.T) {
+	in := strings.Join([]string{
+		`<lark-table rows="2" cols="2" column-widths="130,680">`,
+		`  <lark-tr>`,
+		`    <lark-td background-color="light-gray" vertical-align="top">人工工单分析</lark-td>`,
+		`    <lark-td>`,
+		`      当前周期指标 <text underline="true">2.40</text>，较上周期<text color="red">上涨 11.5%</text>。`,
+		``,
+		`      <text bold="true">主要上涨分类：</text>第一行`,
+		`      补充说明第二行`,
+		`    </lark-td>`,
+		`  </lark-tr>`,
+		`  <lark-tr>`,
+		`    <lark-td colspan="2">汇总备注</lark-td>`,
+		`  </lark-tr>`,
+		`</lark-table>`,
+	}, "\n")
+	got, conv, err := convertLocalDialectForDocsAI(in)
+	if err != nil {
+		t.Fatalf("转换失败: %v", err)
+	}
+	for _, want := range []string{
+		`<colgroup><col width="130"/><col width="680"/></colgroup>`,
+		`<td background-color="light-gray" vertical-align="top"><p>人工工单分析</p></td>`,
+		`<td><p>当前周期指标 <u>2.40</u>，较上周期<span text-color="red">上涨 11.5%</span>。</p><p><b>主要上涨分类：</b>第一行<br/>补充说明第二行</p></td>`,
+		`<td colspan="2"><p>汇总备注</p></td>`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("缺少 %q，实际:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "\n\n") {
+		t.Errorf("表格内部不应含空行，实际:\n%s", got)
+	}
+	if !strings.Contains(conv.summary(), "lark-table×1") || !strings.Contains(conv.summary(), "text×3") {
+		t.Fatalf("统计异常: %q", conv.summary())
+	}
+}
+
+func TestConvertLocalDialectLarkTableEdgeCases(t *testing.T) {
+	// 单行表格 + 前后文本
+	single := `前文 <lark-table column-widths="80,120"><lark-tr><lark-td>A</lark-td><lark-td></lark-td></lark-tr></lark-table> 后文`
+	got, conv, err := convertLocalDialectForDocsAI(single)
+	if err != nil {
+		t.Fatalf("单行表格转换失败: %v", err)
+	}
+	if !strings.Contains(got, "<colgroup><col width=\"80\"/><col width=\"120\"/></colgroup>") ||
+		!strings.Contains(got, "<tr><td><p>A</p></td><td><p></p></td></tr>") ||
+		!strings.Contains(got, "前文") || !strings.Contains(got, "后文") {
+		t.Fatalf("单行表格结果异常:\n%s", got)
+	}
+	if conv.summary() != "lark-table×1" {
+		t.Fatalf("统计 = %q", conv.summary())
+	}
+
+	// 非法 column-widths 忽略 colgroup，但仍转换表格；已有 <p> 的单元格不重复套壳
+	badWidth := `<lark-table column-widths="100,abc"><lark-tr><lark-td><p>已有段落</p></lark-td></lark-tr></lark-table>`
+	got, _, err = convertLocalDialectForDocsAI(badWidth)
+	if err != nil || strings.Contains(got, "<colgroup>") || !strings.Contains(got, "<td><p>已有段落</p></td>") {
+		t.Fatalf("非法 column-widths 应忽略 colgroup 且不重复包裹 <p>: err=%v got=%q", err, got)
+	}
+
+	// 部分行缺失单元格时整体放弃表格转换，不对 conv 产生重复统计
+	partialBad := `<lark-table><lark-tr><lark-td><text color="red">警告</text></lark-td></lark-tr><lark-tr>无单元格</lark-tr></lark-table>`
+	got, conv, err = convertLocalDialectForDocsAI(partialBad)
+	if err != nil || !strings.Contains(got, "<lark-table>") || conv.summary() != "text×1" {
+		t.Fatalf("残缺表格应放弃转换表格本身且不重复计数: err=%v conv=%q got=%q", err, conv.summary(), got)
+	}
+
+	// 代码块、行内代码、未闭合或无行的 lark-table 均原样保留
+	for _, untouched := range []string{
+		"```html\n<lark-table><lark-tr><lark-td>x</lark-td></lark-tr></lark-table>\n```",
+		"说明 `<lark-table>` 标签用法",
+		"<lark-table><lark-tr><lark-td>未闭合",
+		"<lark-table></lark-table>",
+	} {
+		res, c, err := convertLocalDialectForDocsAI(untouched)
+		if err != nil {
+			t.Fatalf("%q 不应报错: %v", untouched, err)
+		}
+		if res != untouched || c.summary() != "" {
+			t.Errorf("期望原样保留 %q，实际 %q (%q)", untouched, res, c.summary())
+		}
+	}
+
+	// 单元格内包含 fail-closed 占位仍应拒绝并准确定位行号
+	failInCell := "第1行\n<lark-table>\n<lark-tr>\n<lark-td>\n<bitable token=\"bascnxxx\"/>\n</lark-td>\n</lark-tr>\n</lark-table>"
+	_, _, err = convertLocalDialectForDocsAI(failInCell)
+	if err == nil || !clierr.HasKind(err, clierr.KindUsage) || !strings.Contains(err.Error(), "第 5 行") {
+		t.Fatalf("单元格内 bitable 应 fail-closed 且定位第 5 行，得到: %v", err)
+	}
+}
