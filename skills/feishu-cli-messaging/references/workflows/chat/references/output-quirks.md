@@ -21,7 +21,7 @@
 |---|---|---|
 | `msg history` / `msg list` / `msg get` / `msg read-users` | ✅ 需显式传 | 文本摘要 |
 | `msg search-chats` / `chat list` | ✅ 需显式传 | 文本摘要 |
-| `msg thread-messages` / `msg mget` / `msg reaction list` / `msg pins` / `msg flag list` / `chat get` / `chat member list` | ❌ 传了报 `unknown shorthand flag: 'o'` | **始终 JSON** |
+| `msg thread-messages` / `msg mget` / `msg reaction list` / `msg pins` / `msg flag list` / `chat get` / `chat member list` | ❌ 传了报 `unknown shorthand flag: 'o'` | **默认 JSON**（`thread-messages` / `mget` 可加 `--concise`） |
 | `user info` | ✅ | 文本 |
 
 脚本里**不要给始终输出 JSON 的命令传 `-o json`**。

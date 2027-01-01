@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"os"
+
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
 	"github.com/riba2534/feishu-cli/internal/client"
@@ -16,11 +18,15 @@ var msgMgetCmd = &cobra.Command{
 
 选项:
   --message-ids         消息 ID 列表（逗号分隔，必填）
+  --concise             紧凑 Markdown 视图（渲染正文和本地时间）；默认输出 JSON
   --card-content-type   interactive 卡片返回格式：user / raw / rendered（默认 user）
 
 示例:
   # 获取多条消息
   feishu-cli msg mget --message-ids om_xxx,om_yyy,om_zzz
+
+  # 只看谁在什么时候说了什么（含合并转发的子消息）
+  feishu-cli msg mget --message-ids om_xxx,om_yyy --concise
 
   # interactive 卡片返回 schema 2.0 JSON，并额外提取 card_texts（默认）
   feishu-cli msg mget --message-ids om_xxx,om_yyy --card-content-type user`,
@@ -54,6 +60,14 @@ var msgMgetCmd = &cobra.Command{
 		}
 		senderNames := client.ResolveSenderNames(allMsgs, userToken)
 
+		if concise, _ := cmd.Flags().GetBool("concise"); concise {
+			renderHistoryConcise(os.Stdout, "消息详情", &client.ListMessagesResult{
+				Items:                   result.Messages,
+				MergeForwardSubMessages: result.MergeForwardSubMessages,
+			}, senderNames)
+			return nil
+		}
+
 		out := map[string]any{
 			"messages":     result.Messages,
 			"sender_names": senderNames,
@@ -78,6 +92,7 @@ var msgMgetCmd = &cobra.Command{
 func init() {
 	msgCmd.AddCommand(msgMgetCmd)
 	msgMgetCmd.Flags().String("message-ids", "", "消息 ID 列表（逗号分隔）")
+	msgMgetCmd.Flags().Bool("concise", false, "紧凑 Markdown 视图（渲染正文、保留 message_id/话题/回复关系）；默认仍输出 JSON")
 	msgMgetCmd.Flags().String("user-access-token", "", "User Access Token（用户授权令牌）")
 	addCardContentTypeFlag(msgMgetCmd)
 	mustMarkFlagRequired(msgMgetCmd, "message-ids")

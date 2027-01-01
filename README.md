@@ -520,6 +520,8 @@ feishu-cli msg read-status om_xxx om_yyy -o json
 # 紧凑 Markdown 视图（与 -o json 互斥）
 feishu-cli msg history --container-id oc_xxx --concise
 feishu-cli msg thread-messages omt_xxx --concise
+feishu-cli msg get om_xxx --concise
+feishu-cli msg mget --message-ids om_xxx,om_yyy --concise
 
 # 转发整个话题
 feishu-cli msg forward omt_xxx --receive-id oc_xxx --receive-id-type chat_id --dry-run

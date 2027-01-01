@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
@@ -18,11 +19,15 @@ var getMessageCmd = &cobra.Command{
 参数:
   message_id            消息 ID（必填）
   --output, -o          输出格式（json）
+  --concise             紧凑 Markdown 视图（渲染正文和本地时间），与 -o json 互斥
   --card-content-type   interactive 卡片返回格式：user / raw / rendered（默认 user）
 
 示例:
   # 获取消息详情
   feishu-cli msg get om_xxx
+
+  # 只看谁在什么时候说了什么（含合并转发的子消息）
+  feishu-cli msg get om_xxx --concise
 
   # JSON 格式输出
   feishu-cli msg get om_xxx --output json
@@ -37,6 +42,12 @@ var getMessageCmd = &cobra.Command{
   feishu-cli msg get om_xxx --card-content-type rendered`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		output, _ := cmd.Flags().GetString("output")
+		concise, _ := cmd.Flags().GetBool("concise")
+		if err := validateConciseOutput(concise, output); err != nil {
+			return err
+		}
+
 		if err := config.Validate(); err != nil {
 			return err
 		}
@@ -55,7 +66,6 @@ var getMessageCmd = &cobra.Command{
 			return err
 		}
 
-		output, _ := cmd.Flags().GetString("output")
 		msg := result.Message
 		// 合并主消息 + merge_forward 子消息，统一解析 sender_names
 		allMsgs := []*larkim.Message{msg}
@@ -63,6 +73,14 @@ var getMessageCmd = &cobra.Command{
 			allMsgs = append(allMsgs, result.SubMessages...)
 		}
 		senderNames := client.ResolveSenderNames(allMsgs, token)
+		if concise {
+			view := &client.ListMessagesResult{Items: []*larkim.Message{msg}}
+			if len(result.SubMessages) > 0 {
+				view.MergeForwardSubMessages = map[string][]*larkim.Message{client.StringVal(msg.MessageId): result.SubMessages}
+			}
+			renderHistoryConcise(os.Stdout, "消息详情", view, senderNames)
+			return nil
+		}
 		if output == "json" {
 			enriched := map[string]any{
 				"message":      msg,
@@ -142,6 +160,7 @@ var getMessageCmd = &cobra.Command{
 func init() {
 	msgCmd.AddCommand(getMessageCmd)
 	getMessageCmd.Flags().StringP("output", "o", "", "输出格式（json）")
+	getMessageCmd.Flags().Bool("concise", false, "紧凑 Markdown 视图（渲染正文、保留 message_id/话题/回复关系），与 -o json 互斥")
 	getMessageCmd.Flags().String("user-access-token", "", "User Access Token（用户授权令牌）")
 	addCardContentTypeFlag(getMessageCmd)
 }

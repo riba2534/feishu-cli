@@ -28,7 +28,7 @@
 | 看和某人的私聊记录 | `msg history --user-email` 或 `--user-id`（必须 User Token） |
 | 找群 | `msg search-chats --query` |
 | 列出当前身份加入的所有群 | `chat list`（`--page-all` 拉全量） |
-| 看单条 / 批量消息、合并转发内容 | `msg get` / `msg mget` |
+| 看单条 / 批量消息、合并转发内容 | `msg get` / `msg mget`（只看正文加 `--concise`） |
 | 看一个话题的全部回复 | `msg thread-messages <omt_xxx>` |
 | 谁读了 Bot 或本人发出的消息 | `msg read-users <om_xxx>`（见[已读用户](#已读用户msg-read-users)） |
 | 我自己是否读过这些消息 | `msg read-status <om_xxx> ...`（见[我的已读状态](#我的已读状态msg-read-status)） |
@@ -118,7 +118,7 @@ feishu-cli msg history --container-id oc_xxx \
     --start-time "$(($(date +%s) - 86400))" --end-time "$(date +%s)" \
     --sort-type ByCreateTimeAsc --page-size 50 -o json
 
-# 单条 / 批量消息详情（mget 不接受 -o，始终输出 JSON）
+# 单条 / 批量消息详情（mget 不接受 -o，默认输出 JSON）
 feishu-cli msg get om_xxx -o json
 feishu-cli msg mget --message-ids om_xxx,om_yyy
 
@@ -131,6 +131,8 @@ feishu-cli msg thread-messages omt_xxx --start-time 1704067200 --end-time 170415
 # 紧凑 Markdown 视图（渲染正文与 @ 名字，保留 message_id / 话题 / 回复关系 / page_token）
 feishu-cli msg history --container-id oc_xxx --page-size 50 --concise
 feishu-cli msg thread-messages omt_xxx --concise
+feishu-cli msg get om_xxx --concise
+feishu-cli msg mget --message-ids om_xxx,om_yyy --concise
 
 ```
 
@@ -159,6 +161,8 @@ feishu-cli msg thread-messages omt_xxx --concise
   已撤回/已编辑），下面是渲染后的正文（text/post/卡片文本/图片与文件占位），话题回复与合并转发子消息缩进列出，
   末尾给出 `--page-token`。`--concise` 与 `-o json` 互斥（exit 2）；不加时 JSON / 文本输出与之前完全一致。
   需要字段级处理（如 `sender_id`、原始 content）时仍用 JSON。
+- `msg get` / `msg mget --concise` 用同一种格式，合并转发子消息缩进列出；话题只给出 `omt_xxx`，不展开回复，也没有翻页。
+  `msg get --concise` 与 `-o json` 互斥；`msg mget` 本来就没有 `-o`。
 
 ### 已读用户（msg read-users）
 
@@ -329,7 +333,7 @@ feishu-cli --bot-app-id cli_xxx --bot-app-secret xxx chat member list oc_xxx --a
 
 | 坑 | 规避 |
 |---|---|
-| `thread-messages` / `mget` / `reaction list` / `pins` / `msg flag list` / `chat get` / `chat member list` 传 `-o json` 报错 | 这些命令始终输出 JSON，**不要传** `-o` |
+| `thread-messages` / `mget` / `reaction list` / `pins` / `msg flag list` / `chat get` / `chat member list` 传 `-o json` 报错 | 这些命令默认就输出 JSON，**不要传** `-o` |
 | `thread-messages`、`search-chats` 返回 PascalCase | 用 `d.get("items") or d.get("Items")` 兼容两套 key |
 | `thread-messages` 的时间范围 | 服务端对话题容器忽略时间范围，CLI 在本地按 create_time 过滤**当前页**；`has_more` 时继续翻页 |
 | `msg pins` 的时间参数 | 毫秒，与 `msg history` 的秒不同 |
